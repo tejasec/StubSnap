@@ -52,17 +52,17 @@ function collectMultiTargetPaths(
   irB: NormalizedContractIR | null
 ): Set<string> {
   const multi = new Set<string>();
+  const targetsByPath = new Map<string, Set<string>>();
   for (const ir of [irA, irB]) {
     if (!ir) continue;
-    const targetsByPath = new Map<string, Set<string>>();
     for (const f of ir.flatFields) {
       const set = targetsByPath.get(f.path) ?? new Set<string>();
       set.add(f.target);
       targetsByPath.set(f.path, set);
     }
-    for (const [path, targets] of targetsByPath.entries()) {
-      if (targets.size > 1) multi.add(path);
-    }
+  }
+  for (const [path, targets] of targetsByPath.entries()) {
+    if (targets.size > 1) multi.add(path);
   }
   return multi;
 }

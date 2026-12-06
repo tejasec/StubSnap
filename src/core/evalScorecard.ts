@@ -284,94 +284,171 @@ function isPlausibleFieldDotPath(candidate: string): boolean {
   return true;
 }
 
+function looksLikeJsonObjectStart(text: string, openIdx: number): boolean {
+  const after = text.slice(openIdx + 1);
+  return /^\s*(?:\/\/|\/\*|["'}]|[A-Za-z_][A-Za-z0-9_]*\s*:)/.test(after);
+}
+
+function looksLikeJsonArrayStart(text: string, openIdx: number): boolean {
+  const prev = openIdx > 0 ? text[openIdx - 1] : '';
+  if (/[A-Za-z0-9_]/.test(prev)) return false;
+  const after = text.slice(openIdx + 1);
+  return /^\s*(?:\/\/|\/\*|[\[{"'\]]|-?\d|true\b|false\b|null\b)/i.test(after);
+}
+
+function extractJsonLikeBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const isObjStart = ch === '{' && looksLikeJsonObjectStart(text, i);
+    const isArrStart = ch === '[' && looksLikeJsonArrayStart(text, i);
+    if (!isObjStart && !isArrStart) continue;
+
+    let depth = 0;
+    let inString = false;
+    let quoteChar = '';
+    let escaped = false;
+    let end = i;
+
+    for (; end < text.length; end++) {
+      const c = text[end];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (c === '\\') {
+          escaped = true;
+        } else if (c === quoteChar) {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (c === '/' && text[end + 1] === '/') {
+        while (end < text.length && text[end] !== '\n') end++;
+        continue;
+      }
+      if (c === '/' && text[end + 1] === '*') {
+        end += 2;
+        while (end < text.length && !(text[end] === '*' && text[end + 1] === '/')) end++;
+        end++;
+        continue;
+      }
+
+      if (c === '"' || c === "'") {
+        inString = true;
+        quoteChar = c;
+      } else if (c === '{' || c === '[') {
+        depth += 1;
+      } else if (c === '}' || c === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          blocks.push(text.slice(i, end + 1));
+          i = end;
+          break;
+        }
+      }
+    }
+
+    if (depth > 0) {
+      blocks.push(text.slice(i));
+      break;
+    }
+  }
+  return blocks;
+}
+
 function extractPartialJsonPaths(text: string): {
   nestedPaths: Set<string>;
   keyTokens: Set<string>;
 } {
   const nestedPaths = new Set<string>();
   const keyTokens = new Set<string>();
-  const sanitized = sanitizeMessyJson(text);
+  const blocks = extractJsonLikeBlocks(text);
 
-  const stack: Array<{ kind: 'object' | 'array'; pendingKey: string | null; pathPrefix: string }> = [];
-  let inString = false;
-  let escaped = false;
-  let stringBuf = '';
-  let lastStringToken: string | null = null;
+  for (const block of blocks) {
+    const sanitized = sanitizeMessyJson(block);
 
-  const currentPrefix = (): string => {
-    for (let i = stack.length - 1; i >= 0; i--) {
-      if (stack[i].pathPrefix) return stack[i].pathPrefix;
-    }
-    return '';
-  };
+    const stack: Array<{ kind: 'object' | 'array'; pendingKey: string | null; pathPrefix: string }> = [];
+    let inString = false;
+    let escaped = false;
+    let stringBuf = '';
+    let lastStringToken: string | null = null;
 
-  for (let i = 0; i < sanitized.length; i++) {
-    const ch = sanitized[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-        stringBuf += ch;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-        lastStringToken = stringBuf;
-      } else {
-        stringBuf += ch;
+    const currentPrefix = (): string => {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].pathPrefix) return stack[i].pathPrefix;
       }
-      continue;
-    }
+      return '';
+    };
 
-    if (ch === '"') {
-      inString = true;
-      stringBuf = '';
-      continue;
-    }
-
-    if (/\s/.test(ch)) continue;
-
-    if (ch === ':' && lastStringToken !== null) {
-      const top = stack[stack.length - 1];
-      if (top && top.kind === 'object') {
-        top.pendingKey = lastStringToken;
-        keyTokens.add(lastStringToken);
-        const prefix = currentPrefix();
-        const fullPath = prefix ? `${prefix}.${lastStringToken}` : lastStringToken;
-        if (prefix) {
-          nestedPaths.add(fullPath);
+    for (let i = 0; i < sanitized.length; i++) {
+      const ch = sanitized[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+          stringBuf += ch;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+          lastStringToken = stringBuf;
+        } else {
+          stringBuf += ch;
         }
+        continue;
       }
+
+      if (ch === '"') {
+        inString = true;
+        stringBuf = '';
+        continue;
+      }
+
+      if (/\s/.test(ch)) continue;
+
+      if (ch === ':' && lastStringToken !== null) {
+        const top = stack[stack.length - 1];
+        if (top && top.kind === 'object') {
+          top.pendingKey = lastStringToken;
+          keyTokens.add(lastStringToken);
+          const prefix = currentPrefix();
+          const fullPath = prefix ? `${prefix}.${lastStringToken}` : lastStringToken;
+          if (prefix) {
+            nestedPaths.add(fullPath);
+          }
+        }
+        lastStringToken = null;
+        continue;
+      }
+
       lastStringToken = null;
-      continue;
-    }
 
-    lastStringToken = null;
-
-    if (ch === '{') {
-      const top = stack[stack.length - 1];
-      const prefix = currentPrefix();
-      let nextPrefix = prefix;
-      if (top && top.kind === 'object' && top.pendingKey) {
-        nextPrefix = prefix ? `${prefix}.${top.pendingKey}` : top.pendingKey;
-        top.pendingKey = null;
-      } else if (top && top.kind === 'array' && top.pathPrefix) {
-        nextPrefix = top.pathPrefix;
+      if (ch === '{') {
+        const top = stack[stack.length - 1];
+        const prefix = currentPrefix();
+        let nextPrefix = prefix;
+        if (top && top.kind === 'object' && top.pendingKey) {
+          nextPrefix = prefix ? `${prefix}.${top.pendingKey}` : top.pendingKey;
+          top.pendingKey = null;
+        } else if (top && top.kind === 'array' && top.pathPrefix) {
+          nextPrefix = top.pathPrefix;
+        }
+        stack.push({ kind: 'object', pendingKey: null, pathPrefix: nextPrefix });
+      } else if (ch === '[') {
+        const top = stack[stack.length - 1];
+        const prefix = currentPrefix();
+        let nextPrefix = prefix ? `${prefix}[]` : '[]';
+        if (top && top.kind === 'object' && top.pendingKey) {
+          nextPrefix = prefix ? `${prefix}.${top.pendingKey}[]` : `${top.pendingKey}[]`;
+          top.pendingKey = null;
+        }
+        stack.push({ kind: 'array', pendingKey: null, pathPrefix: nextPrefix });
+      } else if (ch === '}' || ch === ']') {
+        stack.pop();
+      } else if (ch === ',') {
+        const top = stack[stack.length - 1];
+        if (top) top.pendingKey = null;
       }
-      stack.push({ kind: 'object', pendingKey: null, pathPrefix: nextPrefix });
-    } else if (ch === '[') {
-      const top = stack[stack.length - 1];
-      const prefix = currentPrefix();
-      let nextPrefix = prefix ? `${prefix}[]` : '[]';
-      if (top && top.kind === 'object' && top.pendingKey) {
-        nextPrefix = prefix ? `${prefix}.${top.pendingKey}[]` : `${top.pendingKey}[]`;
-        top.pendingKey = null;
-      }
-      stack.push({ kind: 'array', pendingKey: null, pathPrefix: nextPrefix });
-    } else if (ch === '}' || ch === ']') {
-      stack.pop();
-    } else if (ch === ',') {
-      const top = stack[stack.length - 1];
-      if (top) top.pendingKey = null;
     }
   }
 

@@ -8,6 +8,7 @@ import {
   parseMessyJsonLocally,
 } from '../src/core/localParser.ts';
 import {
+  computeDuelFieldDiff,
   createSampleDemoDuelReport,
   formatDuelReportMarkdown,
   runModelDuel,
@@ -605,4 +606,126 @@ test('createSampleDemoDuelReport generates deterministic demo comparison flagged
   assert.equal(shotDemo.contestantA.scorecard?.groundTruthKind, 'visual-unverified');
   assert.equal(shotDemo.contestantA.scorecard?.hallucinatedKeys, null);
   assert.equal(shotDemo.contestantA.scorecard?.droppedNestedKeys, null);
+});
+
+test('evaluateExtractionFidelity preserves embedded partial JSON nested paths when prose contains contractions', () => {
+  const proseWithContractions = `Don't send unvalidated payloads — it's critical for users' data!
+Example snippet:
+{
+  "order_id": "ord_901",
+  "customer": {
+    "tier": "vip",
+    "email": "ada@example.com",`;
+
+  const partialIr = buildNormalizedIR(
+    {
+      endpointTitle: 'CreateOrder',
+      method: 'POST',
+      baseUrl: 'https://api.example.com',
+      path: '/v1/orders',
+      summary: 'Create order from Slack prose',
+      authType: 'none',
+      overallConfidence: 78,
+      faithfulnessNotes: [],
+      params: [],
+      fields: [
+        makeField({ path: 'order_id', target: 'request', type: 'string', example: 'ord_901' }),
+        makeField({
+          path: 'customer.email',
+          target: 'request',
+          type: 'string',
+          format: 'email',
+          example: 'ada@example.com',
+        }),
+      ],
+      errorResponses: [],
+    },
+    { sourceMode: 'prose', extractionEngine: 'local-llm', modelUsed: 'qwen2.5:3b' }
+  );
+
+  const scorecard = evaluateExtractionFidelity(proseWithContractions, partialIr);
+  assert.equal(scorecard.groundTruthKind, 'prose-tokens');
+  assert.deepEqual(scorecard.hallucinatedKeys, []);
+  assert.ok(scorecard.droppedNestedKeys?.includes('customer.tier'));
+
+  const completeIr = buildNormalizedIR(
+    {
+      endpointTitle: 'CreateOrder',
+      method: 'POST',
+      baseUrl: 'https://api.example.com',
+      path: '/v1/orders',
+      summary: 'Create order from Slack prose',
+      authType: 'none',
+      overallConfidence: 90,
+      faithfulnessNotes: [],
+      params: [],
+      fields: [
+        ...partialIr.flatFields,
+        makeField({ path: 'customer.tier', target: 'request', type: 'string', example: 'vip' }),
+      ],
+      errorResponses: [],
+    },
+    { sourceMode: 'prose', extractionEngine: 'gemini-live', modelUsed: 'gemini-4-hydrogen' }
+  );
+
+  const cleanScorecard = evaluateExtractionFidelity(proseWithContractions, completeIr);
+  assert.deepEqual(cleanScorecard.hallucinatedKeys, []);
+  assert.deepEqual(cleanScorecard.droppedNestedKeys, []);
+});
+
+test('computeDuelFieldDiff surfaces cross-contestant request vs response target divergence for same path', () => {
+  const irA = buildNormalizedIR(
+    {
+      endpointTitle: 'CreateRefund',
+      method: 'POST',
+      baseUrl: 'https://api.example.com',
+      path: '/v1/refunds',
+      summary: 'Refund',
+      authType: 'none',
+      overallConfidence: 90,
+      faithfulnessNotes: [],
+      params: [],
+      fields: [
+        makeField({ path: 'amount_cents', target: 'request', type: 'integer', example: '1500' }),
+        makeField({ path: 'currency', target: 'request', type: 'string', example: 'USD' }),
+      ],
+      errorResponses: [],
+    },
+    { sourceMode: 'curl', extractionEngine: 'local-deterministic' }
+  );
+
+  const irB = buildNormalizedIR(
+    {
+      endpointTitle: 'CreateRefund',
+      method: 'POST',
+      baseUrl: 'https://api.example.com',
+      path: '/v1/refunds',
+      summary: 'Refund',
+      authType: 'none',
+      overallConfidence: 82,
+      faithfulnessNotes: [],
+      params: [],
+      fields: [
+        makeField({ path: 'amount_cents', target: 'response', type: 'integer', example: '1500' }),
+        makeField({ path: 'currency', target: 'request', type: 'string', example: 'USD' }),
+      ],
+      errorResponses: [],
+    },
+    { sourceMode: 'curl', extractionEngine: 'local-llm', modelUsed: 'qwen2.5:3b' }
+  );
+
+  const diffs = computeDuelFieldDiff(irA, irB);
+  assert.equal(diffs.some((d) => d.path === 'currency'), false);
+
+  const reqAmount = diffs.find((d) => d.path === 'request:amount_cents');
+  const resAmount = diffs.find((d) => d.path === 'response:amount_cents');
+  assert.ok(reqAmount);
+  assert.equal(reqAmount.inA, true);
+  assert.equal(reqAmount.inB, false);
+  assert.equal(reqAmount.typeA, 'integer');
+
+  assert.ok(resAmount);
+  assert.equal(resAmount.inA, false);
+  assert.equal(resAmount.inB, true);
+  assert.equal(resAmount.typeB, 'integer');
 });
