@@ -16,6 +16,8 @@ export function compileContract(
       return generateZodCode(ir);
     case 'rust':
       return generateRustCode(ir);
+    case 'mcp':
+    case 'function-calling':
     case 'ir':
       return JSON.stringify(ir, null, 2);
   }
