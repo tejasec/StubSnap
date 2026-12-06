@@ -219,12 +219,16 @@ test('all DEMO_PRESETS parse, compile to TS/Zod/Rust, and pass browser mock veri
         ? parseMessyCurlLocally(preset.rawText ?? '')
         : preset.mode === 'json'
           ? parseMessyJsonLocally(preset.rawText ?? '')
-          : preset.screenshotContract;
+          : preset.mode === 'prose'
+            ? preset.proseContract
+            : preset.screenshotContract;
     assert.ok(flat, `Preset ${preset.id} produced flat contract`);
     const ir = buildNormalizedIR(flat, {
       sourceMode: preset.mode,
       extractionEngine:
-        preset.mode === 'screenshot' ? 'demo-preset' : 'local-deterministic',
+        preset.mode === 'screenshot' || preset.mode === 'prose'
+          ? 'demo-preset'
+          : 'local-deterministic',
     });
     assert.ok(generateTypeScript(ir).includes('export async function'));
     assert.ok(generateZodCode(ir).includes("import { z } from 'zod';"));

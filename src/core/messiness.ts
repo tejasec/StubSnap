@@ -62,7 +62,10 @@ export function diagnoseInputMessiness({
     return {
       badge: 'Empty Bowl 🥣',
       emoji: '🥣',
-      summary: 'Drop a messy cURL or JSON payload to get a diagnosis.',
+      summary:
+        mode === 'prose'
+          ? 'Drop Slack notes, Markdown tables, or API prose to untangle.'
+          : 'Drop a messy cURL or JSON payload to get a diagnosis.',
       tone: 'yellow',
       score: 0,
       signals: ['Empty input'],
@@ -151,6 +154,81 @@ export function diagnoseInputMessiness({
       tone: 'mint',
       score,
       signals: signals.length ? signals : ['Compact cURL'],
+    };
+  }
+
+  if (mode === 'prose') {
+    const hasMarkdownTable =
+      /\|[^\n]+\|/.test(trimmed) && /\|?\s*:?-{2,}:?\s*\|/.test(trimmed);
+    const hasProseSecret =
+      /(bearer\s+[a-z0-9_.-]+|sk_live_|sk_test_|api[_-]?key|authorization\s*:|x-api-key)/i.test(
+        trimmed
+      );
+    const hasEndpoint =
+      /\b(GET|POST|PUT|PATCH|DELETE)\b/.test(trimmed) ||
+      /\/[a-z0-9_{}-]+(?:\/[a-z0-9_{}-]+)+/i.test(trimmed);
+    const hasInlineFragments =
+      /`[a-zA-Z0-9_.\[\]{}-]+`|[{}\[\]]/.test(trimmed);
+    const lineCount = (trimmed.match(/\n/g) ?? []).length + 1;
+
+    if (hasMarkdownTable) {
+      score += 22;
+      signals.push('Markdown table layout');
+    }
+    if (hasProseSecret) {
+      score += 22;
+      signals.push('Embedded auth token (will auto-redact!)');
+    }
+    if (hasEndpoint) {
+      score += 14;
+      signals.push('HTTP method & route hints');
+    }
+    if (hasInlineFragments) {
+      score += 12;
+      signals.push('Inline field & code fragments');
+    }
+    if (trimmed.length > 260 || lineCount >= 4) {
+      score += 12;
+      signals.push(`${trimmed.length} chars of unstructured prose`);
+    }
+    if (
+      /^[\s]*[-*•]\s+/m.test(trimmed) ||
+      /\b(required|optional|nullable|returns|error)\b/i.test(trimmed)
+    ) {
+      score += 10;
+      signals.push('Natural-language field rules');
+    }
+
+    if (score >= 65) {
+      return {
+        badge: 'Certified Spaghetti 🍝',
+        emoji: '🍝',
+        summary:
+          'Tangled Slack notes, tables, and tokens — pre-flight scrubber & AI ready!',
+        tone: 'coral',
+        score: Math.min(100, score),
+        signals,
+      };
+    }
+    if (hasProseSecret) {
+      return {
+        badge: 'Spicy Secret Leak 🌶️',
+        emoji: '🌶️',
+        summary:
+          'Hardcoded credentials spotted in prose — will auto-redact before AI extraction.',
+        tone: 'coral',
+        score: Math.min(100, score),
+        signals,
+      };
+    }
+    return {
+      badge: 'API Doc Napkin 📄',
+      emoji: '📄',
+      summary:
+        'Unstructured API notes ready for pre-flight scrubbing & schema extraction.',
+      tone: score >= 38 ? 'yellow' : 'mint',
+      score: Math.min(100, score),
+      signals: signals.length ? signals : ['Freeform API prose'],
     };
   }
 
