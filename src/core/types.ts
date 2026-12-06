@@ -1,4 +1,42 @@
-export type InputMode = 'curl' | 'json' | 'screenshot';
+export type InputMode = 'curl' | 'json' | 'prose' | 'screenshot';
+
+export type LlmProviderMode = 'gemini' | 'local-openai';
+
+export type LocalLlmPreset = 'ollama' | 'llamacpp' | 'jan' | 'custom';
+
+export interface LocalLlmConfig {
+  preset: LocalLlmPreset;
+  baseUrl: string;
+  modelName: string;
+  apiKey: string;
+}
+
+export type RedactionCategory =
+  | 'header'
+  | 'query'
+  | 'token-prefix'
+  | 'kv-secret'
+  | 'entropy';
+
+export interface RedactionEvent {
+  id: string;
+  rule: string;
+  category: RedactionCategory;
+  placeholder: string;
+  maskedPreview: string;
+  entropyScore?: number;
+  target: 'outbound-llm' | 'local-parse';
+  timestamp: string;
+}
+
+export interface RedactionResult {
+  scrubbedText: string;
+  redactions: RedactionEvent[];
+  stats: {
+    total: number;
+    byCategory: Record<RedactionCategory, number>;
+  };
+}
 
 export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
 
@@ -112,7 +150,11 @@ export interface NormalizedContractIR {
   summary: string;
   authType: 'bearer' | 'api-key' | 'basic' | 'none';
   sourceMode: InputMode;
-  extractionEngine: 'gemini-live' | 'local-deterministic' | 'demo-preset';
+  extractionEngine:
+    | 'gemini-live'
+    | 'local-llm'
+    | 'local-deterministic'
+    | 'demo-preset';
   modelUsed?: string;
   overallConfidence: number;
   faithfulnessNotes: string[];
@@ -121,10 +163,18 @@ export interface NormalizedContractIR {
   requestSchema: SchemaNode | null;
   responseSchema: SchemaNode | null;
   errorResponses: ErrorResponseSpec[];
+  redactions?: RedactionEvent[];
+  rawSourceInput?: string;
   generatedAt: string;
 }
 
-export type TargetLanguage = 'typescript' | 'zod' | 'rust' | 'ir';
+export type TargetLanguage =
+  | 'typescript'
+  | 'zod'
+  | 'rust'
+  | 'mcp'
+  | 'function-calling'
+  | 'ir';
 
 export type MockVibe = 'normal' | 'chaos' | 'fun';
 
@@ -174,4 +224,104 @@ export interface MockSuiteReport {
   edgeCaughtCount: number;
   allBehavedAsExpected: boolean;
   results: MockTestResult[];
+}
+
+export type EvalGroundTruthKind =
+  | 'structured-json'
+  | 'structured-curl'
+  | 'prose-tokens'
+  | 'visual-unverified';
+
+export interface CoercedTypeEntry {
+  path: string;
+  rawType: string;
+  extractedType: string;
+  reason: string;
+}
+
+export interface EvalScorecard {
+  groundTruthKind: EvalGroundTruthKind;
+  hallucinatedKeys: string[] | null;
+  inferredKeys: string[];
+  droppedNestedKeys: string[] | null;
+  coercedTypes: CoercedTypeEntry[];
+  schemaPassRate: number;
+  overallFidelityScore: number;
+  gradeLabel: 'Verified Faithful' | 'Minor Drift' | 'Needs Review';
+  summaryNotes: string[];
+}
+
+export type DuelContestantId =
+  | 'gemini-4-hydrogen'
+  | 'gemini-3.5-flash-lite'
+  | 'local-openai'
+  | 'local-deterministic';
+
+export interface DuelContestantConfig {
+  id: DuelContestantId;
+  label: string;
+}
+
+export interface ModelDuelEntry {
+  contestantId: DuelContestantId;
+  engineLabel: string;
+  modelId: string;
+  durationMs: number;
+  status: 'ok' | 'error';
+  error?: string;
+  ir: NormalizedContractIR | null;
+  scorecard: EvalScorecard | null;
+  mockReport: MockSuiteReport | null;
+}
+
+export interface ModelDuelFieldDiff {
+  path: string;
+  inA: boolean;
+  inB: boolean;
+  typeA?: string;
+  typeB?: string;
+}
+
+export interface ModelDuelReport {
+  id: string;
+  generatedAt: string;
+  mode: InputMode;
+  isDemoSimulation: boolean;
+  redactionCount: number;
+  contestantA: ModelDuelEntry;
+  contestantB: ModelDuelEntry;
+  keyDiff: ModelDuelFieldDiff[];
+  winnerLabel: string;
+}
+
+export type ToolRiskLevel = 'safe' | 'mutating' | 'destructive';
+
+export interface ToolBoxerRiskAssessment {
+  toolName: string;
+  method: HttpMethod;
+  riskLevel: ToolRiskLevel;
+  requiresApproval: boolean;
+  badgeText: string;
+  reasons: string[];
+  authGuardNote: string | null;
+}
+
+export interface ToolBoxerTraceStep {
+  step: 'invocation' | 'schema-validation' | 'permission-gate' | 'mock-execution';
+  title: string;
+  status: 'passed' | 'blocked' | 'pending' | 'skipped';
+  detail: string;
+}
+
+export interface ToolBoxerExecutionTrace {
+  status: 'validation-failed' | 'awaiting-approval' | 'executed';
+  toolName: string;
+  assessment: ToolBoxerRiskAssessment;
+  parsedArgs: Record<string, unknown> | null;
+  validationIssues: MockValidationIssue[];
+  steps: ToolBoxerTraceStep[];
+  responseStatus: number | null;
+  responsePayload: unknown;
+  responseValid: boolean;
+  executedAt: string;
 }

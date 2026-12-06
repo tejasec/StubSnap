@@ -8,6 +8,7 @@ export interface DemoPreset {
   description: string;
   rawText?: string;
   screenshotContract?: FlatGeminiContractOutput;
+  proseContract?: FlatGeminiContractOutput;
 }
 
 export const SAMPLE_SCREENSHOT_CONTRACT: FlatGeminiContractOutput = {
@@ -244,6 +245,152 @@ export const SAMPLE_SCREENSHOT_CONTRACT: FlatGeminiContractOutput = {
   ],
 };
 
+export const SAMPLE_PROSE_DELETE_CONTRACT: FlatGeminiContractOutput = {
+  endpointTitle: 'RemoveWorkspaceMember',
+  method: 'DELETE',
+  baseUrl: 'https://api.teamgrid.dev',
+  path: '/v1/workspaces/{workspaceId}/members/{memberId}',
+  summary:
+    'Revokes a workspace member seat, optionally reassigns owned assets, and returns revocation audit details.',
+  authType: 'bearer',
+  overallConfidence: 88,
+  faithfulnessNotes: [
+    'Extracted from unstructured Slack thread and Markdown API table.',
+    'Note: "cleanup_summary" is nullable when the removed member owned no workspace assets.',
+  ],
+  params: [
+    {
+      name: 'workspaceId',
+      location: 'path',
+      type: 'string',
+      required: true,
+      example: 'ws_9481prod',
+      description: 'Unique workspace identifier from the URL path.',
+    },
+    {
+      name: 'memberId',
+      location: 'path',
+      type: 'string',
+      required: true,
+      example: 'usr_3029maya',
+      description: 'Workspace member identifier to revoke.',
+    },
+    {
+      name: 'reassign_to',
+      location: 'query',
+      type: 'string',
+      required: false,
+      example: 'usr_1001admin',
+      description: 'Optional teammate ID to inherit owned projects.',
+    },
+    {
+      name: 'Authorization',
+      location: 'header',
+      type: 'string',
+      required: true,
+      example: '<REDACTED_SECRET>',
+      description: 'Admin Bearer credential automatically redacted before export or LLM calls.',
+      redacted: true,
+    },
+  ],
+  fields: [
+    {
+      path: 'deleted',
+      target: 'response',
+      type: 'boolean',
+      required: true,
+      nullable: false,
+      format: 'none',
+      enumValues: [],
+      minValue: null,
+      maxValue: null,
+      example: 'true',
+      description: 'True once the member seat has been revoked.',
+      confidence: 'high',
+      ambiguityNote: '',
+    },
+    {
+      path: 'workspace_id',
+      target: 'response',
+      type: 'string',
+      required: true,
+      nullable: false,
+      format: 'none',
+      enumValues: [],
+      minValue: null,
+      maxValue: null,
+      example: 'ws_9481prod',
+      description: 'Target workspace identifier.',
+      confidence: 'high',
+      ambiguityNote: '',
+    },
+    {
+      path: 'member_id',
+      target: 'response',
+      type: 'string',
+      required: true,
+      nullable: false,
+      format: 'none',
+      enumValues: [],
+      minValue: null,
+      maxValue: null,
+      example: 'usr_3029maya',
+      description: 'Removed member identifier.',
+      confidence: 'high',
+      ambiguityNote: '',
+    },
+    {
+      path: 'status',
+      target: 'response',
+      type: 'enum',
+      required: true,
+      nullable: false,
+      format: 'none',
+      enumValues: ['revoked', 'pending_cleanup'],
+      minValue: null,
+      maxValue: null,
+      example: 'revoked',
+      description: 'Current member removal lifecycle state.',
+      confidence: 'high',
+      ambiguityNote: '',
+    },
+    {
+      path: 'revoked_at',
+      target: 'response',
+      type: 'string',
+      required: true,
+      nullable: false,
+      format: 'date-time',
+      enumValues: [],
+      minValue: null,
+      maxValue: null,
+      example: '2026-12-06T09:15:00Z',
+      description: 'ISO-8601 UTC revocation timestamp.',
+      confidence: 'high',
+      ambiguityNote: '',
+    },
+    {
+      path: 'cleanup_summary',
+      target: 'response',
+      type: 'string',
+      required: false,
+      nullable: true,
+      format: 'none',
+      enumValues: [],
+      minValue: null,
+      maxValue: null,
+      example: 'Reassigned 4 boards to usr_1001admin',
+      description: 'Summary of reassigned workspace resources.',
+      confidence: 'medium',
+      ambiguityNote: 'Doc table marks cleanup_summary as string | null when no assets exist.',
+    },
+  ],
+  errorResponses: [
+    { status: 403, code: 'INSUFFICIENT_ROLE', message: 'Only workspace owners can remove members' },
+    { status: 404, code: 'MEMBER_NOT_FOUND', message: 'Workspace member does not exist' },
+  ],
+};
+
 export const DEMO_PRESETS: DemoPreset[] = [
   {
     id: 'preset-curl-refund',
@@ -304,6 +451,29 @@ export const DEMO_PRESETS: DemoPreset[] = [
     description:
       'Synthetic API documentation screenshot (rendered PNG) ready for visual Gemini extraction or instant demo verification.',
     screenshotContract: SAMPLE_SCREENSHOT_CONTRACT,
+  },
+  {
+    id: 'preset-prose-delete',
+    label: 'Slack / Docs Delete Member',
+    badge: 'Prose / Docs',
+    mode: 'prose',
+    description:
+      'Messy Slack thread + Markdown table for a destructive DELETE endpoint with an embedded Bearer token and offline fallback contract.',
+    rawText: `Slack note from @platform-eng:
+"Hey! To revoke workspace access immediately, call DELETE https://api.teamgrid.dev/v1/workspaces/{workspaceId}/members/{memberId}?reassign_to=usr_1001admin
+Pass Authorization: Bearer sk_live_teamgrid_99481209_DO_NOT_SHARE in headers (admin scope required)."
+
+| Response Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| \`deleted\` | boolean | required | True once member access is revoked |
+| \`workspace_id\` | string | required | Target workspace ID |
+| \`member_id\` | string | required | Removed member ID |
+| \`status\` | enum (\`revoked\`, \`pending_cleanup\`) | required | Lifecycle state |
+| \`revoked_at\` | date-time | required | ISO-8601 UTC timestamp |
+| \`cleanup_summary\` | string \\| null | optional | Nullable if member owned zero assets |
+
+Errors: 403 INSUFFICIENT_ROLE, 404 MEMBER_NOT_FOUND`,
+    proseContract: SAMPLE_PROSE_DELETE_CONTRACT,
   },
 ];
 

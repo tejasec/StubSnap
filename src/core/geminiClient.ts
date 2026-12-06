@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { buildNormalizedIR } from './irBuilder.ts';
+import { scrubSecretsPreFlight } from './secretRedactor.ts';
 import type {
   FlatGeminiContractOutput,
   GeminiModelId,
   InputMode,
   NormalizedContractIR,
+  RedactionEvent,
 } from './types.ts';
 
 /**
@@ -127,7 +129,7 @@ export const FLAT_CONTRACT_RESPONSE_SCHEMA = {
   },
 } as const;
 
-const FlatGeminiPayloadValidator = z.object({
+export const FlatGeminiPayloadValidator = z.object({
   endpointTitle: z.string().default('ExtractedEndpoint'),
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
   baseUrl: z.string().default('https://api.example.com'),
@@ -191,7 +193,7 @@ const FlatGeminiPayloadValidator = z.object({
 });
 
 export const EXTRACTION_SYSTEM_PROMPT = `You are StubSnap, an API Contract Normalization Engine.
-Your ONLY job is to inspect messy real-world API input (cURL commands, raw/commented JSON payloads, or API documentation screenshots) and emit a single normalized flat Intermediate Representation JSON matching the provided responseSchema.
+Your ONLY job is to inspect messy real-world API input (cURL commands, raw/commented JSON payloads, unstructured API prose/docs, or API documentation screenshots) and emit a single normalized flat Intermediate Representation JSON matching the provided responseSchema.
 
 Rules:
 1. Represent nested fields using flat dot/array paths in fields[], e.g.:
@@ -214,6 +216,13 @@ export interface GeminiExtractionRequest {
   mode: InputMode;
   textInput?: string;
   imageDataUrl?: string;
+  fetchFn?: typeof fetch;
+}
+
+export interface GeminiExtractionResult {
+  ir: NormalizedContractIR;
+  redactions: RedactionEvent[];
+  scrubbedInput: string;
 }
 
 function parseDataUrl(dataUrl: string): { mimeType: string; data: string } {
@@ -224,21 +233,29 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } {
   return { mimeType: match[1], data: match[2] };
 }
 
-export async function extractContractWithGemini(
+async function runGeminiExtraction(
   req: GeminiExtractionRequest
-): Promise<NormalizedContractIR> {
+): Promise<GeminiExtractionResult> {
   const apiKey = req.apiKey.trim();
   if (!apiKey) {
     throw new Error('Gemini API key is required for live AI extraction.');
   }
 
+  const fetcher = req.fetchFn ?? fetch;
   const parts: Array<Record<string, unknown>> = [];
+  let redactions: RedactionEvent[] = [];
+  let scrubbedInput = '';
 
   if (req.mode === 'screenshot') {
     if (!req.imageDataUrl) {
       throw new Error('Please provide an API documentation screenshot first.');
     }
     const { mimeType, data } = parseDataUrl(req.imageDataUrl);
+    if (req.textInput?.trim()) {
+      const scrubbed = scrubSecretsPreFlight(req.textInput.trim(), 'outbound-llm');
+      redactions = scrubbed.redactions;
+      scrubbedInput = scrubbed.scrubbedText;
+    }
     parts.push({
       text: `${EXTRACTION_SYSTEM_PROMPT}\n\nAnalyze this API documentation screenshot and extract the complete normalized API contract.`,
     });
@@ -253,14 +270,17 @@ export async function extractContractWithGemini(
     if (!content) {
       throw new Error(`Please enter a ${req.mode.toUpperCase()} payload first.`);
     }
+    const redactionResult = scrubSecretsPreFlight(content, 'outbound-llm');
+    redactions = redactionResult.redactions;
+    scrubbedInput = redactionResult.scrubbedText;
     parts.push({
-      text: `${EXTRACTION_SYSTEM_PROMPT}\n\nInput Mode: ${req.mode.toUpperCase()}\n\nMessy Input:\n\`\`\`\n${content}\n\`\`\``,
+      text: `${EXTRACTION_SYSTEM_PROMPT}\n\nInput Mode: ${req.mode.toUpperCase()}\n\nMessy Input:\n\`\`\`\n${scrubbedInput}\n\`\`\``,
     });
   }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const response = await fetch(endpoint, {
+  const response = await fetcher(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -305,9 +325,24 @@ export async function extractContractWithGemini(
   const parsedJson = JSON.parse(rawJsonText) as unknown;
   const validated = FlatGeminiPayloadValidator.parse(parsedJson) as FlatGeminiContractOutput;
 
-  return buildNormalizedIR(validated, {
+  const ir = buildNormalizedIR(validated, {
     sourceMode: req.mode,
     extractionEngine: 'gemini-live',
     modelUsed: req.model,
   });
+  ir.redactions = redactions;
+  ir.rawSourceInput = scrubbedInput;
+
+  return {
+    ir,
+    redactions,
+    scrubbedInput,
+  };
+}
+
+export async function extractContractWithGemini(
+  req: GeminiExtractionRequest
+): Promise<NormalizedContractIR> {
+  const result = await runGeminiExtraction(req);
+  return result.ir;
 }

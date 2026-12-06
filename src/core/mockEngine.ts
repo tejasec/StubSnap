@@ -145,7 +145,7 @@ function clampNumeric(value: number, node: SchemaNode, integer: boolean): number
   return integer ? Math.trunc(out) : out;
 }
 
-function defaultValidValue(
+export function defaultValidValue(
   node: SchemaNode,
   minimal: boolean,
   vibe: MockVibe = 'normal'
