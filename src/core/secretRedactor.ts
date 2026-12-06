@@ -39,17 +39,47 @@ const HEADER_NAMES =
   'Authorization|Proxy-Authorization|X-API-Key|Api-Key|X-Auth-Token|X-Secret-Key|Set-Cookie|Cookie';
 const AUTH_SCHEME_NAMES =
   'Bearer|Basic|Token|ApiKey|Api-Key|Digest|HMAC|OAuth|OAuth2|Negotiate|NTLM|Mutual|HOBA|Vapid|AWS4-HMAC-SHA256|Signature|Bot|JWT|DPoP';
-const AUTH_SCHEME_RE = new RegExp(
-  `^(${AUTH_SCHEME_NAMES})(?:[ \\t]+(.+))?$`,
-  'i'
-);
+const BARE_AUTH_SCHEME_RE = new RegExp(`^(?:${AUTH_SCHEME_NAMES})$`, 'i');
+const AUTH_SCHEME_RE = new RegExp(`^(${AUTH_SCHEME_NAMES})[ \\t]+(.+)$`, 'i');
 const AUTH_SCHEME_START_RE = new RegExp(`^(${AUTH_SCHEME_NAMES})[ \\t]+`, 'i');
-const AUTH_PARAMS_VAL_RE =
-  /^[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+)(?:[ \t]*,[ \t]*[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+))*/;
-const COOKIE_UNQUOTED_VAL_RE = new RegExp(
-  `^(?:[^;,\\r\\n"'\`)}\\]]+|,(?=[ \\t]*(?:\\d{1,2}[ \\t]+[A-Za-z]{3}\\b|[A-Za-z0-9_-]+=))(?!,[ \\t]*(?:${HEADER_NAMES})[ \\t]*:))(?:;[ \\t]*(?:[^;,\\r\\n"'\`)}\\]]+|,(?=[ \\t]*\\d{1,2}[ \\t]+[A-Za-z]{3}\\b)))*`,
+const AUTH_PARAM_ITEM = `[A-Za-z0-9_.-]+=(?:"[^"\\r\\n]*"|(?:[^\\s,;\\r\\n"')}\\]]|;(?![ \\t]*(?:${HEADER_NAMES})[ \\t]*:|[ \\t]*(?:[\\r\\n]|$))[^\\s,;\\r\\n"')}\\]]+)+)`;
+const AUTH_PARAMS_VAL_RE = new RegExp(
+  `^${AUTH_PARAM_ITEM}(?:[ \\t]*,[ \\t]*${AUTH_PARAM_ITEM})*`,
   'i'
 );
+const COOKIE_CHUNK = `(?:[^;,\\r\\n"'\`)}\\]]+|,(?![ \\t]*(?:${HEADER_NAMES})[ \\t]*:)(?=[ \\t]*(?:\\d{1,2}[ \\t]+[A-Za-z]{3}\\b|[A-Za-z0-9_-]+=)))+`;
+const COOKIE_UNQUOTED_VAL_RE = new RegExp(
+  `^${COOKIE_CHUNK}(?:;(?![ \\t]*(?:${HEADER_NAMES})[ \\t]*:)[ \\t]*${COOKIE_CHUNK})*`,
+  'i'
+);
+const UNQUOTED_PROSE_STOPWORDS = new Set([
+  'and',
+  'or',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'of',
+  'with',
+  'from',
+  'when',
+  'if',
+  'as',
+  'by',
+  'is',
+  'are',
+  'must',
+  'should',
+  'can',
+  'will',
+  'not',
+  'only',
+  'via',
+  'then',
+  'that',
+  'this',
+]);
 
 const KV_SECRET_KEYS =
   'api_key|apiKey|apikey|client_secret|clientSecret|api_secret|apiSecret|secret_key|secretKey|private_key|privateKey|access_token|accessToken|refresh_token|refreshToken|password|secret';
@@ -289,18 +319,19 @@ function redactHeaderValue(
   const lower = headerName.toLowerCase();
   const isAuth = lower === 'authorization' || lower === 'proxy-authorization';
   const isCookieHeader = lower === 'cookie' || lower === 'set-cookie';
+
+  if (isAuth && BARE_AUTH_SCHEME_RE.test(trimmed)) {
+    return null;
+  }
+
   const schemeMatch = !isCookieHeader
     ? trimmed.match(AUTH_SCHEME_RE) ??
-      (isAuth
-        ? trimmed.match(
-            /^([A-Za-z][A-Za-z0-9-]{1,24})[ \t]+([A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+).*)$/
-          )
-        : null)
+      (isAuth ? trimmed.match(/^([A-Za-z][A-Za-z0-9_-]*)[ \t]+(.+)$/) : null)
     : null;
 
   if (schemeMatch) {
     const scheme = schemeMatch[1];
-    const secretPart = schemeMatch[2]?.trim() ?? '';
+    const secretPart = schemeMatch[2].trim();
     if (!secretPart || isPlaceholderOrTemplate(secretPart)) return null;
     if (checkSafeKeyword && UNQUOTED_SAFE_VALUES.has(secretPart.toLowerCase())) {
       return null;
@@ -315,7 +346,7 @@ function redactHeaderValue(
 
 function scrubUnquotedKeyHeaders(input: string, record: RedactRecorder): string {
   const headerStartRe = new RegExp(
-    `(^|[\\s(,;{])(${HEADER_NAMES})([ \\t]*:[ \\t]*)`,
+    `(^|[\\s(,;{\\[])(${HEADER_NAMES})([ \\t]*:[ \\t]*)`,
     'gim'
   );
   let out = '';
@@ -360,21 +391,38 @@ function scrubUnquotedKeyHeaders(input: string, record: RedactRecorder): string 
       const schemePrefix = rest.match(AUTH_SCHEME_START_RE)?.[0];
       if (schemePrefix) {
         const afterScheme = rest.slice(schemePrefix.length);
+        const placeholderTail = afterScheme.match(
+          /^(?:<[^>]+>|\$\{[^}]+\}|\{\{[^}]+\}\})/
+        )?.[0];
         const paramTail = afterScheme.match(AUTH_PARAMS_VAL_RE)?.[0];
         const singleTail = afterScheme.match(/^[^\s"'`<>()[\]{},;]+/)?.[0];
-        const tail = paramTail ?? singleTail ?? '';
+        const tail = placeholderTail ?? paramTail ?? singleTail ?? '';
         if (tail) {
           rawVal = `${schemePrefix}${tail}`;
         }
       } else if (isAuth) {
-        const genericScheme = rest.match(/^([A-Za-z][A-Za-z0-9-]{1,24})[ \t]+/)?.[0];
-        const paramTail = genericScheme
-          ? rest.slice(genericScheme.length).match(AUTH_PARAMS_VAL_RE)?.[0]
-          : undefined;
-        rawVal =
-          genericScheme && paramTail
-            ? `${genericScheme}${paramTail}`
+        const genericScheme = rest.match(/^([A-Za-z][A-Za-z0-9_-]*)[ \t]+/)?.[0];
+        if (genericScheme) {
+          const schemeToken = genericScheme.trim();
+          const afterScheme = rest.slice(genericScheme.length);
+          const placeholderTail = afterScheme.match(
+            /^(?:<[^>]+>|\$\{[^}]+\}|\{\{[^}]+\}\})/
+          )?.[0];
+          const paramTail = afterScheme.match(AUTH_PARAMS_VAL_RE)?.[0];
+          const singleTail = afterScheme.match(/^[^\s"'`<>()[\]{},;]+/)?.[0];
+          const validSingleTail =
+            singleTail &&
+            !UNQUOTED_SAFE_VALUES.has(schemeToken.toLowerCase()) &&
+            !UNQUOTED_PROSE_STOPWORDS.has(singleTail.toLowerCase())
+              ? singleTail
+              : undefined;
+          const tail = placeholderTail ?? paramTail ?? validSingleTail;
+          rawVal = tail
+            ? `${genericScheme}${tail}`
             : (rest.match(/^[^\s"'`<>()[\]{},;]+/)?.[0] ?? '');
+        } else {
+          rawVal = rest.match(/^[^\s"'`<>()[\]{},;]+/)?.[0] ?? '';
+        }
       } else {
         rawVal = rest.match(/^[^\s"'`<>()[\]{},;]+/)?.[0] ?? '';
       }

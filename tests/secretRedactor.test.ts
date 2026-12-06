@@ -316,17 +316,23 @@ test('scrubSecretsPreFlight preserves non-Bearer Authorization schemes and masks
     'Authorization: HMAC hmac_sig_987654',
     'Authorization: OAuth oauth_tok_123456',
     'Authorization: Hawk id="dh37fgj492je", mac="aSev9fK2mP8qR4vW"',
+    'Authorization: SSWS 00secret_okta_token',
+    'Proxy-Authorization: Splunk my_splunk_tok',
+    'Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261206/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-date, Signature=short_sig_1234',
     'X-API-Key: Bearer my_short_api_secret',
   ].join('\n');
 
   const result = scrubSecretsPreFlight(input);
-  assert.equal(result.stats.byCategory.header, 6);
+  assert.equal(result.stats.byCategory.header, 9);
   assert.match(result.scrubbedText, /Authorization: ApiKey <REDACTED_AUTH_1>/);
   assert.match(result.scrubbedText, /Authorization: Digest <REDACTED_AUTH_2>/);
   assert.match(result.scrubbedText, /Authorization: HMAC <REDACTED_AUTH_3>/);
   assert.match(result.scrubbedText, /Authorization: OAuth <REDACTED_AUTH_4>/);
   assert.match(result.scrubbedText, /Authorization: Hawk <REDACTED_AUTH_5>/);
-  assert.match(result.scrubbedText, /X-API-Key: Bearer <REDACTED_API_KEY_6>/);
+  assert.match(result.scrubbedText, /Authorization: SSWS <REDACTED_AUTH_6>/);
+  assert.match(result.scrubbedText, /Proxy-Authorization: Splunk <REDACTED_AUTH_7>/);
+  assert.match(result.scrubbedText, /Authorization: AWS4-HMAC-SHA256 <REDACTED_AUTH_8>/);
+  assert.match(result.scrubbedText, /X-API-Key: Bearer <REDACTED_API_KEY_9>/);
 
   const serialized = JSON.stringify(result);
   for (const leaked of [
@@ -336,9 +342,36 @@ test('scrubSecretsPreFlight preserves non-Bearer Authorization schemes and masks
     'oauth_tok_123456',
     'dh37fgj492je',
     'aSev9fK2mP8qR4vW',
+    '00secret_okta_token',
+    'my_splunk_tok',
+    'AKIAIOSFODNN7EXAMPLE',
+    'x-amz-date',
+    'short_sig_1234',
     'my_short_api_secret',
   ]) {
     assert.equal(serialized.includes(leaked), false, `Credential leaked: ${leaked}`);
+  }
+
+  const extraAuth = [
+    '"Authorization": "SSWS 00quoted_okta"',
+    '-H "Authorization: raw_single_secret"',
+    'Authorization: SSWS <YOUR_OKTA_TOKEN>',
+    'Pass Authorization: tok_inline_123 in the header',
+    'Authorization: AWS4-HMAC-SHA256 Credential=abc/20261206/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=sig_xyz_99; X-API-Key: key_after_aws',
+  ].join('\n');
+  const extraResult = scrubSecretsPreFlight(extraAuth);
+  assert.equal(extraResult.stats.byCategory.header, 5);
+  assert.match(extraResult.scrubbedText, /"Authorization": "SSWS <REDACTED_AUTH_1>"/);
+  assert.match(extraResult.scrubbedText, /-H "Authorization: <REDACTED_AUTH_2>"/);
+  assert.match(extraResult.scrubbedText, /Authorization: SSWS <YOUR_OKTA_TOKEN>/);
+  assert.match(extraResult.scrubbedText, /Pass Authorization: <REDACTED_AUTH_3> in the header/);
+  assert.match(
+    extraResult.scrubbedText,
+    /Authorization: AWS4-HMAC-SHA256 <REDACTED_AUTH_4>; X-API-Key: <REDACTED_API_KEY_5>/
+  );
+  const extraSerialized = JSON.stringify(extraResult);
+  for (const leaked of ['00quoted_okta', 'raw_single_secret', 'tok_inline_123', 'sig_xyz_99', 'key_after_aws']) {
+    assert.equal(extraSerialized.includes(leaked), false, `Extra auth leaked: ${leaked}`);
   }
 });
 
@@ -351,7 +384,7 @@ test('scrubSecretsPreFlight masks curl --user=user:pass syntax', () => {
   assert.equal(JSON.stringify(result).includes('svc_account'), false);
 });
 
-test('scrubSecretsPreFlight bounds unquoted Cookie headers before other headers and closing parens', () => {
+test('scrubSecretsPreFlight bounds unquoted Cookie headers across commas, Expires dates, semicolons, brackets, and parens', () => {
   const reversed = 'Send Cookie: session=abc_xyz_123, X-API-Key: key_inline_999';
   const reversedResult = scrubSecretsPreFlight(reversed);
   assert.equal(reversedResult.stats.byCategory.header, 2);
@@ -362,10 +395,40 @@ test('scrubSecretsPreFlight bounds unquoted Cookie headers before other headers 
   assert.equal(JSON.stringify(reversedResult).includes('session=abc_xyz_123'), false);
   assert.equal(JSON.stringify(reversedResult).includes('key_inline_999'), false);
 
+  const semiHeaders = 'Cookie: session=abc_xyz_123; X-API-Key: key_inline_999';
+  const semiResult = scrubSecretsPreFlight(semiHeaders);
+  assert.equal(semiResult.stats.byCategory.header, 2);
+  assert.equal(
+    semiResult.scrubbedText,
+    'Cookie: <REDACTED_COOKIE_1>; X-API-Key: <REDACTED_API_KEY_2>'
+  );
+  assert.equal(JSON.stringify(semiResult).includes('session=abc_xyz_123'), false);
+  assert.equal(JSON.stringify(semiResult).includes('key_inline_999'), false);
+
+  const expiresCookie =
+    'Set-Cookie: pref=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT; sid=secret_tok_999';
+  const expiresResult = scrubSecretsPreFlight(expiresCookie);
+  assert.equal(expiresResult.stats.byCategory.header, 1);
+  assert.equal(expiresResult.scrubbedText, 'Set-Cookie: <REDACTED_COOKIE_1>');
+  assert.equal(JSON.stringify(expiresResult).includes('secret_tok_999'), false);
+
+  const commaCookies = 'Cookie: a=secret1, b=secret2';
+  const commaResult = scrubSecretsPreFlight(commaCookies);
+  assert.equal(commaResult.stats.byCategory.header, 1);
+  assert.equal(commaResult.scrubbedText, 'Cookie: <REDACTED_COOKIE_1>');
+  assert.equal(JSON.stringify(commaResult).includes('secret1'), false);
+  assert.equal(JSON.stringify(commaResult).includes('secret2'), false);
+
   const parens = 'Use (Cookie: session=abc123) in requests';
   const parensResult = scrubSecretsPreFlight(parens);
   assert.equal(parensResult.stats.byCategory.header, 1);
   assert.equal(parensResult.scrubbedText, 'Use (Cookie: <REDACTED_COOKIE_1>) in requests');
+
+  const brackets = '[Cookie: session=abc123]';
+  const bracketsResult = scrubSecretsPreFlight(brackets);
+  assert.equal(bracketsResult.stats.byCategory.header, 1);
+  assert.equal(bracketsResult.scrubbedText, '[Cookie: <REDACTED_COOKIE_1>]');
+  assert.equal(JSON.stringify(bracketsResult).includes('session=abc123'), false);
 });
 
 test('scrubSecretsPreFlight preserves trailing form-urlencoded params after client_secret in -d payloads', () => {
