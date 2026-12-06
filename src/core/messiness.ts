@@ -119,8 +119,8 @@ export function diagnoseInputMessiness({
 
     if (score >= 65) {
       return {
-        badge: 'Certified Spaghetti 🍝',
-        emoji: '🍝',
+        badge: 'Messy cURL ➿',
+        emoji: '➿',
         summary: 'Tangled multiline cURL with flags, secrets, and loose JSON.',
         tone: 'coral',
         score: Math.min(100, score),
@@ -201,8 +201,8 @@ export function diagnoseInputMessiness({
 
     if (score >= 65) {
       return {
-        badge: 'Certified Spaghetti 🍝',
-        emoji: '🍝',
+        badge: 'Messy Docs 📄',
+        emoji: '📄',
         summary:
           'Tangled Slack notes, tables, and tokens — pre-flight scrubber & AI ready!',
         tone: 'coral',
@@ -260,8 +260,8 @@ export function diagnoseInputMessiness({
 
   if (score >= 65) {
     return {
-      badge: 'Certified Spaghetti 🍝',
-      emoji: '🍝',
+      badge: 'Messy JSON 👦🏽',
+      emoji: '👦🏽',
       summary: 'Comments, trailing commas, and ambiguous nulls detected!',
       tone: 'coral',
       score: Math.min(100, score),
