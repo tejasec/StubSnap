@@ -18,6 +18,8 @@ const LANGUAGE_TABS: Array<{
   { id: 'typescript', label: 'TypeScript', ext: 'ts', activeBg: 'bg-[#BAE6FD]' },
   { id: 'zod', label: 'Zod Schema', ext: 'schema.ts', activeBg: 'bg-[#B8F2E6]' },
   { id: 'rust', label: 'Rust (serde)', ext: 'rs', activeBg: 'bg-[#FED7AA]' },
+  { id: 'mcp', label: 'MCP Tool', ext: 'mcp.json', activeBg: 'bg-[#E9D5FF]' },
+  { id: 'function-calling', label: 'Function Calling', ext: 'tools.json', activeBg: 'bg-[#FEF08A]' },
 ];
 
 export function CodeViewer({
@@ -48,7 +50,10 @@ export function CodeViewer({
   };
 
   const handleDownload = () => {
-    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const mimeType = activeTab.ext.endsWith('.json')
+      ? 'application/json;charset=utf-8'
+      : 'text/plain;charset=utf-8';
+    const blob = new Blob([code], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
