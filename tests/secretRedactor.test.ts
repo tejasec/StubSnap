@@ -285,3 +285,121 @@ test('scrubSecretsPreFlight masks multiple unquoted prose headers on the same li
   assert.equal(emptyBearerResult.stats.total, 0);
   assert.equal(emptyBearerResult.scrubbedText, emptyBearer);
 });
+
+test('scrubSecretsPreFlight masks unquoted header keys with quoted values (YAML / JS / prose)', () => {
+  const secrets = ['my_short_secret', 'api_val_short', 'session=abc123', 'custom_tok_short'];
+  const input = [
+    `Authorization: "Bearer ${secrets[0]}"`,
+    `X-API-Key: "${secrets[1]}"`,
+    `Cookie: '${secrets[2]}'`,
+    `X-Auth-Token: \`${secrets[3]}\``,
+  ].join('\n');
+
+  const result = scrubSecretsPreFlight(input);
+  assert.equal(result.stats.byCategory.header, 4);
+  assert.equal(result.stats.total, 4);
+  assert.match(result.scrubbedText, /Authorization: "Bearer <REDACTED_BEARER_1>"/);
+  assert.match(result.scrubbedText, /X-API-Key: "<REDACTED_API_KEY_2>"/);
+  assert.match(result.scrubbedText, /Cookie: '<REDACTED_COOKIE_3>'/);
+  assert.match(result.scrubbedText, /X-Auth-Token: `<REDACTED_AUTH_TOKEN_4>`/);
+
+  const serialized = JSON.stringify(result);
+  for (const secret of secrets) {
+    assert.equal(serialized.includes(secret), false, `Secret leaked: ${secret}`);
+  }
+});
+
+test('scrubSecretsPreFlight preserves non-Bearer Authorization schemes and masks the full credential without leaking', () => {
+  const input = [
+    'Authorization: ApiKey custom_secret_token_value',
+    'Authorization: Digest username="Mufasa", realm="testrealm@host.com", response="6629fae49393a05397450978507c4ef1"',
+    'Authorization: HMAC hmac_sig_987654',
+    'Authorization: OAuth oauth_tok_123456',
+    'Authorization: Hawk id="dh37fgj492je", mac="aSev9fK2mP8qR4vW"',
+    'X-API-Key: Bearer my_short_api_secret',
+  ].join('\n');
+
+  const result = scrubSecretsPreFlight(input);
+  assert.equal(result.stats.byCategory.header, 6);
+  assert.match(result.scrubbedText, /Authorization: ApiKey <REDACTED_AUTH_1>/);
+  assert.match(result.scrubbedText, /Authorization: Digest <REDACTED_AUTH_2>/);
+  assert.match(result.scrubbedText, /Authorization: HMAC <REDACTED_AUTH_3>/);
+  assert.match(result.scrubbedText, /Authorization: OAuth <REDACTED_AUTH_4>/);
+  assert.match(result.scrubbedText, /Authorization: Hawk <REDACTED_AUTH_5>/);
+  assert.match(result.scrubbedText, /X-API-Key: Bearer <REDACTED_API_KEY_6>/);
+
+  const serialized = JSON.stringify(result);
+  for (const leaked of [
+    'custom_secret_token_value',
+    '6629fae49393a05397450978507c4ef1',
+    'hmac_sig_987654',
+    'oauth_tok_123456',
+    'dh37fgj492je',
+    'aSev9fK2mP8qR4vW',
+    'my_short_api_secret',
+  ]) {
+    assert.equal(serialized.includes(leaked), false, `Credential leaked: ${leaked}`);
+  }
+});
+
+test('scrubSecretsPreFlight masks curl --user=user:pass syntax', () => {
+  const input = 'curl --user=svc_account:super_pass_42 https://api.payflow.dev/v1/charges';
+  const result = scrubSecretsPreFlight(input);
+  assert.equal(result.stats.byCategory.header, 1);
+  assert.match(result.scrubbedText, /curl --user=<REDACTED_BASIC_1> https:\/\/api\.payflow\.dev\/v1\/charges/);
+  assert.equal(JSON.stringify(result).includes('super_pass_42'), false);
+  assert.equal(JSON.stringify(result).includes('svc_account'), false);
+});
+
+test('scrubSecretsPreFlight bounds unquoted Cookie headers before other headers and closing parens', () => {
+  const reversed = 'Send Cookie: session=abc_xyz_123, X-API-Key: key_inline_999';
+  const reversedResult = scrubSecretsPreFlight(reversed);
+  assert.equal(reversedResult.stats.byCategory.header, 2);
+  assert.match(
+    reversedResult.scrubbedText,
+    /Send Cookie: <REDACTED_COOKIE_1>, X-API-Key: <REDACTED_API_KEY_2>/
+  );
+  assert.equal(JSON.stringify(reversedResult).includes('session=abc_xyz_123'), false);
+  assert.equal(JSON.stringify(reversedResult).includes('key_inline_999'), false);
+
+  const parens = 'Use (Cookie: session=abc123) in requests';
+  const parensResult = scrubSecretsPreFlight(parens);
+  assert.equal(parensResult.stats.byCategory.header, 1);
+  assert.equal(parensResult.scrubbedText, 'Use (Cookie: <REDACTED_COOKIE_1>) in requests');
+});
+
+test('scrubSecretsPreFlight preserves trailing form-urlencoded params after client_secret in -d payloads', () => {
+  const curl =
+    'curl -X POST https://api.payflow.dev/v1/oauth/token -d "client_secret=my_super_secret_99&client_id=app123&grant_type=client_credentials"';
+  const result = scrubSecretsPreFlight(curl);
+  assert.equal(result.stats.byCategory['kv-secret'], 1);
+  assert.equal(result.stats.total, 1);
+  assert.equal(
+    result.scrubbedText,
+    'curl -X POST https://api.payflow.dev/v1/oauth/token -d "client_secret=<REDACTED_CLIENT_SECRET_1>&client_id=app123&grant_type=client_credentials"'
+  );
+  assert.equal(JSON.stringify(result).includes('my_super_secret_99'), false);
+});
+
+test('scrubSecretsPreFlight does not false-positive mask error codes, numbered camelCase/dot-paths, or plain hostnames', () => {
+  const safeTokens = [
+    'UNAUTHORIZED_REQUEST',
+    'PAYMENT_AUTHORIZATION',
+    'HTTP_422_UNPROCESSABLE',
+    'staging-api.payflow.internal',
+    'webhooks.eu-west-1.acme.io',
+    'api-v2.staging.payflow.dev',
+    'customer.billing.address.line1',
+    'oauth2RefreshTokenPolicy',
+    'v2FulfillmentWebhookUrl',
+    'createUserV2Endpoint',
+  ];
+
+  const input = safeTokens.join('\n');
+  const result = scrubSecretsPreFlight(input);
+  assert.equal(result.stats.total, 0);
+  assert.deepEqual(result.redactions, []);
+  for (const tok of safeTokens) {
+    assert.equal(result.scrubbedText.includes(tok), true, `Falsely redacted: ${tok}`);
+  }
+});

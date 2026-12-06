@@ -37,8 +37,20 @@ type RedactRecorder = (
 
 const HEADER_NAMES =
   'Authorization|Proxy-Authorization|X-API-Key|Api-Key|X-Auth-Token|X-Secret-Key|Set-Cookie|Cookie';
-const TOKEN_HEADER_NAMES =
-  'Authorization|Proxy-Authorization|X-API-Key|Api-Key|X-Auth-Token|X-Secret-Key';
+const AUTH_SCHEME_NAMES =
+  'Bearer|Basic|Token|ApiKey|Api-Key|Digest|HMAC|OAuth|OAuth2|Negotiate|NTLM|Mutual|HOBA|Vapid|AWS4-HMAC-SHA256|Signature|Bot|JWT|DPoP';
+const AUTH_SCHEME_RE = new RegExp(
+  `^(${AUTH_SCHEME_NAMES})(?:[ \\t]+(.+))?$`,
+  'i'
+);
+const AUTH_SCHEME_START_RE = new RegExp(`^(${AUTH_SCHEME_NAMES})[ \\t]+`, 'i');
+const AUTH_PARAMS_VAL_RE =
+  /^[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+)(?:[ \t]*,[ \t]*[A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+))*/;
+const COOKIE_UNQUOTED_VAL_RE = new RegExp(
+  `^(?:[^;,\\r\\n"'\`)}\\]]+|,(?=[ \\t]*(?:\\d{1,2}[ \\t]+[A-Za-z]{3}\\b|[A-Za-z0-9_-]+=))(?!,[ \\t]*(?:${HEADER_NAMES})[ \\t]*:))(?:;[ \\t]*(?:[^;,\\r\\n"'\`)}\\]]+|,(?=[ \\t]*\\d{1,2}[ \\t]+[A-Za-z]{3}\\b)))*`,
+  'i'
+);
+
 const KV_SECRET_KEYS =
   'api_key|apiKey|apikey|client_secret|clientSecret|api_secret|apiSecret|secret_key|secretKey|private_key|privateKey|access_token|accessToken|refresh_token|refreshToken|password|secret';
 
@@ -121,6 +133,13 @@ const TOKEN_PREFIX_RULES: Array<{
   },
 ];
 
+const HOST_LABEL =
+  '(?:[a-z]{2,}[0-9]{0,2}|[a-z][0-9]{1,2}|[a-z]+(?:-[a-z0-9]{1,6})+|[a-z0-9]{1,4}(?:-[a-z]{2,})+)';
+const HOSTNAME_RE = new RegExp(`^(?:${HOST_LABEL}\\.)+[a-z]{2,12}$`);
+const HOST_AND_PATH_RE = new RegExp(
+  `^(?:${HOST_LABEL}\\.)+[a-z]{2,12}(?:\\/[A-Za-z0-9_{}.-]+)+$`
+);
+
 /**
  * Computes Shannon entropy (bits per character) for an input string.
  */
@@ -182,12 +201,10 @@ function isSafeStructuralToken(token: string, trailingText: string): boolean {
   // Property keys in JSON / YAML / TS snippets (followed immediately by optional quote + colon)
   if (/^["'`]?[ \t]*:/.test(trailingText)) return true;
 
-  // URL paths, host/path references, and MIME types
+  // URL paths, plain hostnames, host/path references, and MIME types
   if (token.startsWith('/')) return true;
   if (/^[a-z0-9_-]+(?:\/[a-z0-9_-]+){2,}$/.test(token)) return true;
-  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,10}(?:\/[A-Za-z0-9_{}.-]+)+$/.test(token)) {
-    return true;
-  }
+  if (HOSTNAME_RE.test(token) || HOST_AND_PATH_RE.test(token)) return true;
   if (
     /^(?:application|text|image|audio|video|multipart|font|model)\/[a-z0-9.+-]+$/i.test(
       token
@@ -200,23 +217,32 @@ function isSafeStructuralToken(token: string, trailingText: string): boolean {
   if (/^[a-z]+(?:[0-9]{1,2})?(?:_[a-z]+(?:[0-9]{1,2})?)+$/.test(token)) {
     return true;
   }
-  if (/^[A-Z]{2,}(?:_[A-Z]{2,}){2,}$/.test(token)) {
+  if (
+    /^[A-Z]{2,}[0-9]{0,3}(?:_(?:[0-9]{1,3}_)?(?:[A-Z]{2,}[0-9]{0,3}|V[0-9]{1,2}))+$/.test(
+      token
+    )
+  ) {
     return true;
   }
   if (/^[a-z]+(?:[0-9]{1,2})?(?:-[a-z]+(?:[0-9]{1,2})?){2,}$/.test(token)) {
     return true;
   }
-  if (/^[a-z]+(?:_[a-z]+)*(?:\.[a-z]+(?:_[a-z]+)*){2,}$/.test(token)) {
+  if (
+    /^[a-z]+(?:[0-9]{0,2})(?:_[a-z]+(?:[0-9]{0,2}))*(?:\.(?:[a-z]+(?:[0-9]{0,2})(?:_[a-z]+(?:[0-9]{0,2}))*|[0-9]{1,2})){2,}$/.test(
+      token
+    )
+  ) {
     return true;
   }
 
-  // camelCase / PascalCase identifiers (only ASCII letters, multi-char English-like humps)
-  if (/^[A-Za-z]+$/.test(token)) {
+  // camelCase / PascalCase identifiers (allowing bounded digits on humps, requiring real word chunks)
+  if (/^[A-Za-z][A-Za-z0-9]*$/.test(token)) {
     const isCamelOrPascal =
-      /^(?:[a-z]{2,}|[A-Z][a-z]{2,})(?:[A-Z][a-z]{1,}|[A-Z]{2,4}(?=[A-Z][a-z]|$))+$/.test(
+      /^(?:[a-z]{2,}[0-9]{0,4}|[a-z][0-9]{1,2}|[A-Z][a-z]{2,}[0-9]{0,4})(?:[A-Z][a-z]{1,}[0-9]{0,4}|[A-Z][0-9]{1,2}|[A-Z]{2,4}(?=[A-Z][a-z0-9]|$))+$/.test(
         token
       );
-    if (isCamelOrPascal && /[a-z]{3,}/.test(token)) {
+    const wordChunks = token.match(/[a-z]{3,}/g) ?? [];
+    if (isCamelOrPascal && wordChunks.length >= 2) {
       return true;
     }
   }
@@ -262,23 +288,109 @@ function redactHeaderValue(
 
   const lower = headerName.toLowerCase();
   const isAuth = lower === 'authorization' || lower === 'proxy-authorization';
-  if (isAuth && /^(Bearer|Basic|Token)$/i.test(trimmed)) return null;
-
-  const schemeMatch = isAuth
-    ? trimmed.match(/^(Bearer|Basic|Token)[ \t]+(.+)$/i)
+  const isCookieHeader = lower === 'cookie' || lower === 'set-cookie';
+  const schemeMatch = !isCookieHeader
+    ? trimmed.match(AUTH_SCHEME_RE) ??
+      (isAuth
+        ? trimmed.match(
+            /^([A-Za-z][A-Za-z0-9-]{1,24})[ \t]+([A-Za-z0-9_.-]+=(?:"[^"\r\n]*"|[^\s,;\r\n]+).*)$/
+          )
+        : null)
     : null;
+
   if (schemeMatch) {
-    const secretPart = schemeMatch[2].trim();
+    const scheme = schemeMatch[1];
+    const secretPart = schemeMatch[2]?.trim() ?? '';
     if (!secretPart || isPlaceholderOrTemplate(secretPart)) return null;
     if (checkSafeKeyword && UNQUOTED_SAFE_VALUES.has(secretPart.toLowerCase())) {
       return null;
     }
-    const { label, rule } = headerLabelFor(headerName, schemeMatch[1]);
-    return `${schemeMatch[1]} ${record('header', rule, label, secretPart)}`;
+    const { label, rule } = headerLabelFor(headerName, scheme);
+    return `${scheme} ${record('header', rule, label, secretPart)}`;
   }
 
   const { label, rule } = headerLabelFor(headerName);
   return record('header', rule, label, trimmed);
+}
+
+function scrubUnquotedKeyHeaders(input: string, record: RedactRecorder): string {
+  const headerStartRe = new RegExp(
+    `(^|[\\s(,;{])(${HEADER_NAMES})([ \\t]*:[ \\t]*)`,
+    'gim'
+  );
+  let out = '';
+  let cursor = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = headerStartRe.exec(input)) !== null) {
+    const fullPrefix = match[0];
+    const name = match[2];
+    const valStart = match.index + fullPrefix.length;
+    if (valStart < cursor) continue;
+
+    const rest = input.slice(valStart);
+    if (!rest) continue;
+
+    const lowerName = name.toLowerCase();
+    const isAuth =
+      lowerName === 'authorization' || lowerName === 'proxy-authorization';
+    const isCookie = lowerName === 'cookie' || lowerName === 'set-cookie';
+    const firstChar = rest[0];
+
+    // Quoted value on an unquoted header key: X-API-Key: "secret", Authorization: "Bearer secret"
+    if (firstChar === '"' || firstChar === "'" || firstChar === '`') {
+      const closeIdx = rest.indexOf(firstChar, 1);
+      const newlineIdx = rest.search(/[\r\n]/);
+      if (closeIdx > 0 && (newlineIdx === -1 || closeIdx < newlineIdx)) {
+        const innerVal = rest.slice(1, closeIdx);
+        const replacement = redactHeaderValue(name, innerVal, record);
+        if (replacement) {
+          out += input.slice(cursor, valStart) + firstChar + replacement + firstChar;
+          cursor = valStart + closeIdx + 1;
+          headerStartRe.lastIndex = cursor;
+          continue;
+        }
+      }
+    }
+
+    let rawVal = '';
+    if (isCookie) {
+      rawVal = rest.match(COOKIE_UNQUOTED_VAL_RE)?.[0] ?? '';
+    } else {
+      const schemePrefix = rest.match(AUTH_SCHEME_START_RE)?.[0];
+      if (schemePrefix) {
+        const afterScheme = rest.slice(schemePrefix.length);
+        const paramTail = afterScheme.match(AUTH_PARAMS_VAL_RE)?.[0];
+        const singleTail = afterScheme.match(/^[^\s"'`<>()[\]{},;]+/)?.[0];
+        const tail = paramTail ?? singleTail ?? '';
+        if (tail) {
+          rawVal = `${schemePrefix}${tail}`;
+        }
+      } else if (isAuth) {
+        const genericScheme = rest.match(/^([A-Za-z][A-Za-z0-9-]{1,24})[ \t]+/)?.[0];
+        const paramTail = genericScheme
+          ? rest.slice(genericScheme.length).match(AUTH_PARAMS_VAL_RE)?.[0]
+          : undefined;
+        rawVal =
+          genericScheme && paramTail
+            ? `${genericScheme}${paramTail}`
+            : (rest.match(/^[^\s"'`<>()[\]{},;]+/)?.[0] ?? '');
+      } else {
+        rawVal = rest.match(/^[^\s"'`<>()[\]{},;]+/)?.[0] ?? '';
+      }
+    }
+
+    if (!rawVal) continue;
+    const replacement = redactHeaderValue(name, rawVal, record, true);
+    if (replacement) {
+      out += input.slice(cursor, valStart) + replacement;
+      cursor = valStart + rawVal.length;
+      headerStartRe.lastIndex = cursor;
+    }
+  }
+
+  out += input.slice(cursor);
+  return out;
 }
 
 function scrubHeaders(input: string, record: RedactRecorder): string {
@@ -295,7 +407,7 @@ function scrubHeaders(input: string, record: RedactRecorder): string {
     }
   );
 
-  // 1b. Quoted cURL / markdown headers: -H "Authorization: Bearer ..." or `X-API-Key: ...`
+  // 1b. Outer-quoted cURL / markdown headers: -H "Authorization: Bearer ..." or `X-API-Key: ...`
   const quotedHeaderRe = new RegExp(
     `(["'\`])((${HEADER_NAMES})[ \\t]*:[ \\t]*)([^\\r\\n]*?)\\1`,
     'gi'
@@ -308,38 +420,17 @@ function scrubHeaders(input: string, record: RedactRecorder): string {
     }
   );
 
-  // 1c. Unquoted HTTP / prose token headers (single value) and Cookie lines
-  const unquotedTokenHeaderRe = new RegExp(
-    `(^|[\\s(])(${TOKEN_HEADER_NAMES})([ \\t]*:[ \\t]*)(?:(?:Bearer|Basic|Token)[ \\t]+)?([^\\s"'\`<>()[\\]{},;]+)`,
-    'gim'
-  );
-  text = text.replace(
-    unquotedTokenHeaderRe,
-    (full, lead: string, name: string, sep: string) => {
-      const rawVal = full.slice(lead.length + name.length + sep.length);
-      const replacement = redactHeaderValue(name, rawVal, record, true);
-      return replacement ? `${lead}${name}${sep}${replacement}` : full;
-    }
-  );
+  // 1c. Unquoted header keys (with either quoted or unquoted values, left-to-right)
+  text = scrubUnquotedKeyHeaders(text, record);
 
-  const unquotedCookieHeaderRe =
-    /(^|[\s(])(Set-Cookie|Cookie)([ \t]*:[ \t]*)([^\r\n"'`]+)/gim;
-  text = text.replace(
-    unquotedCookieHeaderRe,
-    (full, lead: string, name: string, sep: string, rawVal: string) => {
-      const replacement = redactHeaderValue(name, rawVal, record, true);
-      return replacement ? `${lead}${name}${sep}${replacement}` : full;
-    }
-  );
-
-  // 1d. cURL -u / --user user:pass
+  // 1d. cURL -u / --user user:pass (whitespace or '=' separator)
   return text.replace(
-    /(^|\s)(-u|--user)([ \t]+)(?:(["'])([^"'\r\n]+:[^"'\r\n]*)\4|([^\s"':]+:[^\s"']*))/g,
+    /(^|\s)(-u|--user)([ \t]+|=)(?:(["'])([^"'\r\n]+:[^"'\r\n]*)\4|([^\s"':]+:[^\s"']*))/g,
     (
       full,
       lead: string,
       flag: string,
-      space: string,
+      sep: string,
       quote: string | undefined,
       quotedCreds: string | undefined,
       bareCreds: string | undefined
@@ -348,8 +439,8 @@ function scrubHeaders(input: string, record: RedactRecorder): string {
       if (!creds || isPlaceholderOrTemplate(creds)) return full;
       const ph = record('header', 'curl-basic-user', 'BASIC', creds);
       return quote
-        ? `${lead}${flag}${space}${quote}${ph}${quote}`
-        : `${lead}${flag}${space}${ph}`;
+        ? `${lead}${flag}${sep}${quote}${ph}${quote}`
+        : `${lead}${flag}${sep}${ph}`;
     }
   );
 }
@@ -400,7 +491,7 @@ function scrubKvSecrets(input: string, record: RedactRecorder): string {
   );
 
   const bareKvRe = new RegExp(
-    `(?<![A-Za-z0-9_])(${KV_SECRET_KEYS})([ \\t]*[:=][ \\t]*)(?:(["'\`])([^\\r\\n]*?)\\3|([^\\s"'\`,;}\\]()<>{\\[]+))`,
+    `(?<![A-Za-z0-9_])(${KV_SECRET_KEYS})([ \\t]*[:=][ \\t]*)(?:(["'\`])([^\\r\\n]*?)\\3|([^\\s"'\`,;}\\]()<>{\\[&#]+))`,
     'gi'
   );
   return text.replace(
