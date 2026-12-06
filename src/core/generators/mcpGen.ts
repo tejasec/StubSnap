@@ -25,7 +25,7 @@ export interface ResolvedToolInputs {
 
 export interface ParameterDialectMapper {
   mapParam: (param: ContractParam) => Record<string, unknown>;
-  mapNode: (node: SchemaNode) => Record<string, unknown>;
+  mapNode: (node: SchemaNode, isRequired?: boolean) => Record<string, unknown>;
   createObjectRoot: (
     properties: Record<string, unknown>,
     required: string[]
@@ -34,7 +34,6 @@ export interface ParameterDialectMapper {
 
 function isSecretParam(param: ContractParam): boolean {
   if (param.redacted === true) return true;
-  if (param.redacted === false) return false;
   if (param.example.includes('<REDACTED')) return true;
   if (
     param.location === 'header' &&
@@ -173,13 +172,16 @@ export function buildDialectParameters(
 
   if (inputs.bodyEntries.mode === 'flatten') {
     for (const child of inputs.bodyEntries.children) {
-      properties[child.name] = mapper.mapNode(child);
+      properties[child.name] = mapper.mapNode(child, child.required);
       if (child.required) {
         required.push(child.name);
       }
     }
   } else if (inputs.bodyEntries.mode === 'nested') {
-    properties[inputs.bodyEntries.key] = mapper.mapNode(inputs.bodyEntries.schema);
+    properties[inputs.bodyEntries.key] = mapper.mapNode(
+      inputs.bodyEntries.schema,
+      inputs.bodyEntries.required
+    );
     if (inputs.bodyEntries.required) {
       required.push(inputs.bodyEntries.key);
     }
@@ -246,6 +248,11 @@ function mapNodeToStrictJsonSchema(node: SchemaNode): Record<string, unknown> {
       break;
     }
     case 'object': {
+      out.type = withNullable('object');
+      if (node.children.length === 0) {
+        out.additionalProperties = true;
+        break;
+      }
       const childProps: Record<string, unknown> = {};
       const childRequired: string[] = [];
       for (const child of node.children) {
@@ -254,14 +261,16 @@ function mapNodeToStrictJsonSchema(node: SchemaNode): Record<string, unknown> {
           childRequired.push(child.name);
         }
       }
-      out.type = withNullable('object');
       out.properties = childProps;
       out.required = childRequired;
       out.additionalProperties = false;
       break;
     }
-    default:
+    default: {
+      const jsonTypes = ['string', 'number', 'boolean', 'object', 'array'];
+      out.type = node.nullable ? [...jsonTypes, 'null'] : jsonTypes;
       break;
+    }
   }
 
   if (desc) {

@@ -256,28 +256,57 @@ test('generateFunctionCallingSchemas emits Gemini uppercase schema with nullable
   assert.equal(gFn.parameters.properties.metadata_note.type, 'STRING');
   assert.equal(gFn.parameters.properties.metadata_note.nullable, true);
 
-  // OpenAI validation
+  // OpenAI strict mode validation
   assert.equal(parsed.openai.type, 'function');
   assert.equal(parsed.openai.function.strict, true);
   assert.equal(parsed.openai.function.name, gFn.name);
   assert.equal(parsed.openai.function.parameters.type, 'object');
   assert.equal(parsed.openai.function.parameters.additionalProperties, false);
   assert.equal(parsed.openai.function.parameters.properties.Authorization, undefined);
+  assert.deepEqual(
+    parsed.openai.function.parameters.required,
+    Object.keys(parsed.openai.function.parameters.properties)
+  );
+  assert.deepEqual(parsed.openai.function.parameters.properties.dry_run.type, [
+    'boolean',
+    'null',
+  ]);
+  assert.deepEqual(parsed.openai.function.parameters.properties['X-Idempotency-Key'].type, [
+    'string',
+    'null',
+  ]);
   assert.equal(parsed.openai.function.parameters.properties.amount_cents.type, 'integer');
-  assert.equal(parsed.openai.function.parameters.properties.amount_cents.minimum, 0);
-  assert.equal(parsed.openai.function.parameters.properties.currency.pattern, '^[A-Z]{3}$');
+  assert.equal(parsed.openai.function.parameters.properties.amount_cents.minimum, undefined);
+  assert.match(
+    String(parsed.openai.function.parameters.properties.amount_cents.description),
+    /min:\s*0/i
+  );
+  assert.equal(parsed.openai.function.parameters.properties.currency.pattern, undefined);
+  assert.match(
+    String(parsed.openai.function.parameters.properties.currency.description),
+    /currency/i
+  );
   assert.deepEqual(parsed.openai.function.parameters.properties.metadata_note.type, [
     'string',
     'null',
   ]);
-  assert.equal(
-    (parsed.openai.function.parameters.properties.customer as Record<string, unknown>)
-      .additionalProperties,
-    false
-  );
+  const customerSchema = parsed.openai.function.parameters.properties.customer as {
+    additionalProperties: boolean;
+    required: string[];
+    properties: Record<string, Record<string, unknown>>;
+  };
+  assert.equal(customerSchema.additionalProperties, false);
+  assert.deepEqual(customerSchema.required, Object.keys(customerSchema.properties));
+  assert.equal(customerSchema.properties.email.format, undefined);
+  assert.match(String(customerSchema.properties.email.description), /Format:\s*email/);
   const lineItemObj = parsed.openai.function.parameters.properties.line_items
-    .items as Record<string, unknown>;
+    .items as {
+    additionalProperties: boolean;
+    required: string[];
+    properties: Record<string, unknown>;
+  };
   assert.equal(lineItemObj.additionalProperties, false);
+  assert.deepEqual(lineItemObj.required, Object.keys(lineItemObj.properties));
 });
 
 test('compileContract dispatches mcp and function-calling targets to the new generators', () => {
@@ -622,4 +651,415 @@ test('handles body param name collision fallback, duplicate param names, root ar
   assert.deepEqual(emptyMcp.tools[0].inputSchema.properties, {});
   assert.deepEqual(emptyMcp.tools[0].inputSchema.required, []);
   assert.equal(emptyMcp.tools[0].inputSchema.additionalProperties, false);
+});
+
+test('OpenAI strict mode enforces all properties in required, makes optional fields nullable, and strips strict-incompatible keywords', () => {
+  const flat: FlatGeminiContractOutput = {
+    endpointTitle: 'CreateStrictOrder',
+    method: 'POST',
+    baseUrl: 'https://api.example.com',
+    path: '/v1/orders',
+    summary: 'Creates an order with constrained fields.',
+    authType: 'none',
+    overallConfidence: 92,
+    faithfulnessNotes: [],
+    params: [
+      {
+        name: 'dry_run',
+        location: 'query',
+        type: 'boolean',
+        required: false,
+        example: 'true',
+        description: 'Simulate without persisting',
+      },
+    ],
+    fields: [
+      {
+        path: 'customer_email',
+        target: 'request',
+        type: 'string',
+        required: true,
+        nullable: false,
+        format: 'email',
+        enumValues: [],
+        minValue: null,
+        maxValue: null,
+        example: 'a@example.com',
+        description: 'Customer email',
+        confidence: 'high',
+        ambiguityNote: '',
+      },
+      {
+        path: 'priority',
+        target: 'request',
+        type: 'enum',
+        required: false,
+        nullable: false,
+        format: 'none',
+        enumValues: ['low', 'high'],
+        minValue: null,
+        maxValue: null,
+        example: 'low',
+        description: 'Priority tier',
+        confidence: 'high',
+        ambiguityNote: '',
+      },
+      {
+        path: 'quantity',
+        target: 'request',
+        type: 'integer',
+        required: true,
+        nullable: false,
+        format: 'none',
+        enumValues: [],
+        minValue: 1,
+        maxValue: 50,
+        example: '2',
+        description: 'Order count',
+        confidence: 'high',
+        ambiguityNote: '',
+      },
+      {
+        path: 'tags',
+        target: 'request',
+        type: 'array',
+        required: false,
+        nullable: false,
+        format: 'none',
+        enumValues: [],
+        minValue: 1,
+        maxValue: 10,
+        example: '["vip"]',
+        description: 'Optional tags',
+        confidence: 'high',
+        ambiguityNote: '',
+      },
+      {
+        path: 'tags[]',
+        target: 'request',
+        type: 'string',
+        required: false,
+        nullable: false,
+        format: 'none',
+        enumValues: [],
+        minValue: null,
+        maxValue: null,
+        example: 'vip',
+        description: 'Optional tags',
+        confidence: 'high',
+        ambiguityNote: '',
+      },
+    ],
+    errorResponses: [],
+  };
+
+  const ir = buildNormalizedIR(flat, {
+    sourceMode: 'prose',
+    extractionEngine: 'local-llm',
+  });
+
+  // MCP keeps full JSON Schema keywords & omits optional keys from required
+  const mcp = JSON.parse(generateMcpToolDefinition(ir)) as {
+    tools: Array<{
+      inputSchema: {
+        properties: Record<string, Record<string, unknown>>;
+        required: string[];
+      };
+    }>;
+  };
+  assert.deepEqual(mcp.tools[0].inputSchema.required, ['customer_email', 'quantity']);
+  assert.equal(mcp.tools[0].inputSchema.properties.customer_email.format, 'email');
+  assert.equal(mcp.tools[0].inputSchema.properties.quantity.minimum, 1);
+  assert.equal(mcp.tools[0].inputSchema.properties.quantity.maximum, 50);
+  assert.equal(mcp.tools[0].inputSchema.properties.tags.minItems, 1);
+  assert.equal(mcp.tools[0].inputSchema.properties.tags.maxItems, 10);
+
+  // OpenAI strict mode lists all keys in required, forces optional to nullable, and omits unsupported keywords
+  const fcStr = generateFunctionCallingSchemas(ir);
+  const fc = JSON.parse(fcStr) as {
+    openai: {
+      function: {
+        strict: boolean;
+        parameters: {
+          properties: Record<string, Record<string, unknown>>;
+          required: string[];
+          additionalProperties: boolean;
+        };
+      };
+    };
+  };
+  const oaiParams = fc.openai.function.parameters;
+  assert.equal(fc.openai.function.strict, true);
+  assert.equal(oaiParams.additionalProperties, false);
+  assert.deepEqual(oaiParams.required, [
+    'dry_run',
+    'customer_email',
+    'priority',
+    'quantity',
+    'tags',
+  ]);
+  assert.deepEqual(oaiParams.properties.dry_run.type, ['boolean', 'null']);
+  assert.deepEqual(oaiParams.properties.priority.type, ['string', 'null']);
+  assert.deepEqual(oaiParams.properties.priority.enum, ['low', 'high', null]);
+  assert.deepEqual(oaiParams.properties.tags.type, ['array', 'null']);
+
+  for (const forbidden of ['format', 'pattern', 'minimum', 'maximum', 'minItems', 'maxItems']) {
+    for (const prop of Object.values(oaiParams.properties)) {
+      assert.equal(prop[forbidden], undefined, `OpenAI strict schema must omit ${forbidden}`);
+    }
+  }
+  assert.match(String(oaiParams.properties.customer_email.description), /Format:\s*email/);
+  assert.match(String(oaiParams.properties.quantity.description), /min:\s*1,\s*max:\s*50/);
+  assert.match(String(oaiParams.properties.tags.description), /minItems:\s*1,\s*maxItems:\s*10/);
+});
+
+test('isSecretParam still filters Proxy-Authorization, X-Secret-Key, and <REDACTED> values even when redacted is explicitly false', () => {
+  const flat: FlatGeminiContractOutput = {
+    endpointTitle: 'CheckSecretFiltering',
+    method: 'POST',
+    baseUrl: 'https://api.example.com',
+    path: '/v1/secure',
+    summary: 'Tests secret param filtering.',
+    authType: 'api-key',
+    overallConfidence: 90,
+    faithfulnessNotes: [],
+    params: [
+      {
+        name: 'Proxy-Authorization',
+        location: 'header',
+        type: 'string',
+        required: true,
+        example: 'Basic dXNlcjpwYXNz',
+        description: 'Proxy credential',
+        redacted: false,
+      },
+      {
+        name: 'X-Secret-Key',
+        location: 'header',
+        type: 'string',
+        required: true,
+        example: 'raw_secret_val',
+        description: 'Secret key header',
+        redacted: false,
+      },
+      {
+        name: 'X-Custom-Auth',
+        location: 'header',
+        type: 'string',
+        required: false,
+        example: '<REDACTED_ENTROPY_SECRET_1>',
+        description: 'Custom header with redacted placeholder',
+        redacted: false,
+      },
+      {
+        name: 'X-Trace-Id',
+        location: 'header',
+        type: 'string',
+        required: false,
+        example: 'trace-123',
+        description: 'Benign tracing header',
+        redacted: false,
+      },
+    ],
+    fields: [],
+    errorResponses: [],
+  };
+
+  const ir = buildNormalizedIR(flat, {
+    sourceMode: 'curl',
+    extractionEngine: 'local-deterministic',
+  });
+
+  const mcp = buildMcpToolObject(ir) as {
+    description: string;
+    inputSchema: {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    'x-auth': {
+      redactedHeaders: string[];
+    };
+  };
+
+  assert.equal(mcp.inputSchema.properties['Proxy-Authorization'], undefined);
+  assert.equal(mcp.inputSchema.properties['X-Secret-Key'], undefined);
+  assert.equal(mcp.inputSchema.properties['X-Custom-Auth'], undefined);
+  assert.ok(mcp.inputSchema.properties['X-Trace-Id']);
+  assert.deepEqual(mcp.inputSchema.required, []);
+  assert.deepEqual(mcp['x-auth'].redactedHeaders, [
+    'Proxy-Authorization',
+    'X-Secret-Key',
+    'X-Custom-Auth',
+  ]);
+  assert.match(mcp.description, /Proxy-Authorization/);
+  assert.match(mcp.description, /X-Secret-Key/);
+  assert.match(mcp.description, /X-Custom-Auth/);
+
+  const fc = JSON.parse(generateFunctionCallingSchemas(ir)) as {
+    gemini: {
+      functionDeclarations: Array<{
+        parameters: { properties: Record<string, unknown> };
+      }>;
+    };
+    openai: {
+      function: {
+        parameters: { properties: Record<string, unknown> };
+      };
+    };
+  };
+  assert.equal(
+    fc.gemini.functionDeclarations[0].parameters.properties['Proxy-Authorization'],
+    undefined
+  );
+  assert.equal(
+    fc.openai.function.parameters.properties['X-Secret-Key'],
+    undefined
+  );
+  assert.equal(
+    fc.openai.function.parameters.properties['X-Custom-Auth'],
+    undefined
+  );
+  assert.ok(fc.openai.function.parameters.properties['X-Trace-Id']);
+});
+
+test('omits Gemini parameters on no-arg GET and maps empty-object / unknown nodes cleanly across MCP, Gemini, and OpenAI', () => {
+  // 1. No-arg GET IR
+  const noArgGetIr = buildNormalizedIR(parseMessyJsonLocally('{"ping": true}'), {
+    sourceMode: 'json',
+    extractionEngine: 'local-deterministic',
+  });
+  const noArgFc = JSON.parse(generateFunctionCallingSchemas(noArgGetIr)) as {
+    gemini: {
+      functionDeclarations: Array<Record<string, unknown>>;
+    };
+    openai: {
+      function: {
+        parameters: {
+          type: string;
+          properties: Record<string, unknown>;
+          required: string[];
+          additionalProperties: boolean;
+        };
+      };
+    };
+  };
+  assert.equal('parameters' in noArgFc.gemini.functionDeclarations[0], false);
+  assert.equal(noArgFc.gemini.functionDeclarations[0].parameters, undefined);
+  assert.deepEqual(noArgFc.openai.function.parameters, {
+    type: 'object',
+    properties: {},
+    required: [],
+    additionalProperties: false,
+  });
+
+  // 2. Empty object (children.length === 0) and unknown request nodes
+  const openSchemaFlat: FlatGeminiContractOutput = {
+    endpointTitle: 'IngestDynamicEvent',
+    method: 'POST',
+    baseUrl: 'https://api.example.com',
+    path: '/v1/events',
+    summary: 'Ingests arbitrary JSON metadata and untyped values.',
+    authType: 'none',
+    overallConfidence: 75,
+    faithfulnessNotes: [],
+    params: [],
+    fields: [
+      {
+        path: 'metadata',
+        target: 'request',
+        type: 'object',
+        required: true,
+        nullable: false,
+        format: 'none',
+        enumValues: [],
+        minValue: null,
+        maxValue: null,
+        example: '{}',
+        description: 'Arbitrary event metadata',
+        confidence: 'low',
+        ambiguityNote: '',
+      },
+      {
+        path: 'raw_value',
+        target: 'request',
+        type: 'unknown',
+        required: false,
+        nullable: true,
+        format: 'none',
+        enumValues: [],
+        minValue: null,
+        maxValue: null,
+        example: '',
+        description: 'Untyped payload value',
+        confidence: 'low',
+        ambiguityNote: '',
+      },
+    ],
+    errorResponses: [],
+  };
+
+  const openIr = buildNormalizedIR(openSchemaFlat, {
+    sourceMode: 'json',
+    extractionEngine: 'local-deterministic',
+  });
+
+  // MCP: empty object uses open additionalProperties: true (no properties/required), unknown allows JSON union
+  const mcp = JSON.parse(generateMcpToolDefinition(openIr)) as {
+    tools: Array<{
+      inputSchema: {
+        properties: Record<string, Record<string, unknown>>;
+        required: string[];
+      };
+    }>;
+  };
+  const mcpMetadata = mcp.tools[0].inputSchema.properties.metadata;
+  assert.equal(mcpMetadata.type, 'object');
+  assert.equal(mcpMetadata.additionalProperties, true);
+  assert.equal('properties' in mcpMetadata, false);
+  assert.equal('required' in mcpMetadata, false);
+  const mcpRaw = mcp.tools[0].inputSchema.properties.raw_value;
+  assert.deepEqual(mcpRaw.type, [
+    'string',
+    'number',
+    'boolean',
+    'object',
+    'array',
+    'null',
+  ]);
+  assert.equal(mcpRaw.additionalProperties, undefined);
+
+  // Gemini & OpenAI: both empty object and unknown map to STRING/string with clear descriptions
+  const openFc = JSON.parse(generateFunctionCallingSchemas(openIr)) as {
+    gemini: {
+      functionDeclarations: Array<{
+        parameters: {
+          properties: Record<string, Record<string, unknown>>;
+        };
+      }>;
+    };
+    openai: {
+      function: {
+        parameters: {
+          properties: Record<string, Record<string, unknown>>;
+          required: string[];
+        };
+      };
+    };
+  };
+
+  const gProps = openFc.gemini.functionDeclarations[0].parameters.properties;
+  assert.equal(gProps.metadata.type, 'STRING');
+  assert.match(String(gProps.metadata.description), /\(JSON object\)$/);
+  assert.equal(gProps.raw_value.type, 'STRING');
+  assert.equal(gProps.raw_value.nullable, true);
+
+  const oProps = openFc.openai.function.parameters.properties;
+  assert.deepEqual(openFc.openai.function.parameters.required, [
+    'metadata',
+    'raw_value',
+  ]);
+  assert.equal(oProps.metadata.type, 'string');
+  assert.match(String(oProps.metadata.description), /\(JSON object\)$/);
+  assert.deepEqual(oProps.raw_value.type, ['string', 'null']);
+  assert.match(String(oProps.raw_value.description), /JSON-encoded value/i);
 });
