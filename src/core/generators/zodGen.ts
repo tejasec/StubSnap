@@ -94,7 +94,7 @@ export function generateZodCode(ir: NormalizedContractIR): string {
   const usedNames = new Set<string>();
 
   const header = [
-    `// Generated deterministically by SpecForge from Normalized IR`,
+    `// Generated deterministically by StubSnap from Normalized IR`,
     `// Endpoint: ${ir.method} ${ir.path}`,
     `import { z } from 'zod';`,
   ].join('\n');

@@ -190,7 +190,7 @@ const FlatGeminiPayloadValidator = z.object({
     .default([]),
 });
 
-export const EXTRACTION_SYSTEM_PROMPT = `You are SpecForge, an API Contract Normalization Engine.
+export const EXTRACTION_SYSTEM_PROMPT = `You are StubSnap, an API Contract Normalization Engine.
 Your ONLY job is to inspect messy real-world API input (cURL commands, raw/commented JSON payloads, or API documentation screenshots) and emit a single normalized flat Intermediate Representation JSON matching the provided responseSchema.
 
 Rules:

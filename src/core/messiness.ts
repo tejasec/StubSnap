@@ -128,7 +128,7 @@ export function diagnoseInputMessiness({
       return {
         badge: 'Spicy Secret Leak 🌶️',
         emoji: '🌶️',
-        summary: 'Contains hardcoded credentials — SpecForge will redact them safely.',
+        summary: 'Contains hardcoded credentials — StubSnap will redact them safely.',
         tone: 'coral',
         score: Math.min(100, score),
         signals,

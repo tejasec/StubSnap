@@ -1,5 +1,5 @@
 {
-  "name": "specforge",
+  "name": "stubsnap",
   "private": true,
   "version": "1.0.0",
   "description": "From messy API documentation to verified, multi-language contracts (TypeScript, Zod, Rust) and live browser-verified edge-case mocks.",

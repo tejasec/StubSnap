@@ -1,4 +1,4 @@
-# SpecForge
+# StubSnap
 
 **Bridge messy real-world API inputs into strictly verified, multi-language contracts and browser-tested mocks.**
 
@@ -33,7 +33,7 @@ Built for **PromptWars x UDTech India 2026** — acting as a universal bridge be
 ## Quick Start
 
 ```bash
-cd specforge
+cd stubsnap
 npm install
 npm run dev
 ```
@@ -51,4 +51,4 @@ node node_modules/typescript/bin/tsc --noEmit
 npm run build:wasm
 ```
 
-> **Note on Gemini API Key**: Click **Add Gemini Key** in the top navigation bar (stored locally in `localStorage`) or set `VITE_GEMINI_API_KEY` in `.env` to run live `gemini-4-hydrogen` / `gemini-3.5-flash-lite` extraction on arbitrary cURL, JSON, and documentation screenshots. Without a key, SpecForge still runs full local deterministic cURL/JSON untangling, interactive block editing, multi-language compilation, Chaos/Fun/Normal Zod verification, and the interactive API Doc Screenshot preset.
+> **Note on Gemini API Key**: Click **Add Gemini Key** in the top navigation bar (stored locally in `localStorage`) or set `VITE_GEMINI_API_KEY` in `.env` to run live `gemini-4-hydrogen` / `gemini-3.5-flash-lite` extraction on arbitrary cURL, JSON, and documentation screenshots. Without a key, StubSnap still runs full local deterministic cURL/JSON untangling, interactive block editing, multi-language compilation, Chaos/Fun/Normal Zod verification, and the interactive API Doc Screenshot preset.

@@ -46,7 +46,7 @@ import type {
   TargetLanguage,
 } from './core/types.ts';
 
-const API_KEY_STORAGE = 'specforge_gemini_api_key';
+const API_KEY_STORAGE = 'stubsnap_gemini_api_key';
 
 const LOADING_STEPS = [
   'Reading the mess...',
@@ -334,7 +334,7 @@ export default function App() {
             </div>
             <div className="flex items-center gap-2">
               <span className="font-display text-lg font-bold tracking-tight text-black">
-                SpecForge
+                StubSnap
               </span>
               <span className="hidden sm:inline-block rounded-full border-2 border-black bg-[#B8F2E6] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-black shadow-[2px_2px_0px_#000]">
                 PromptWars 2026
@@ -425,7 +425,7 @@ export default function App() {
             <p className="text-xs sm:text-sm text-neutral-800 leading-relaxed">
               Drop any messy real-world input — a copied command, rough data snippet, or screenshot
               of documentation. <span className="font-bold text-black">Gemini AI</span> reads the
-              mess and organizes every field once, then SpecForge turns it into ready-to-use code
+              mess and organizes every field once, then StubSnap turns it into ready-to-use code
               and checked sample data you can click to tweak.
             </p>
           </div>
@@ -807,7 +807,7 @@ export default function App() {
               <p className="leading-relaxed">
                 Stored locally in <code className="font-bold">localStorage</code> and sent directly
                 to Gemini (<code className="font-bold">response_mime_type: &quot;application/json&quot;</code>{' '}
-                + flat <code className="font-bold">response_schema</code>). Without a key, SpecForge
+                + flat <code className="font-bold">response_schema</code>). Without a key, StubSnap
                 still runs offline cURL/JSON untangling and the sample screenshot preset!
               </p>
 

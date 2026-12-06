@@ -207,7 +207,7 @@ export function generateTypeScript(ir: NormalizedContractIR): string {
   const usedNames = new Set<string>();
 
   const header = [
-    `// Generated deterministically by SpecForge from Normalized IR`,
+    `// Generated deterministically by StubSnap from Normalized IR`,
     `// Endpoint: ${ir.method} ${ir.path} (Confidence: ${ir.overallConfidence}%)`,
   ].join('\n');
 
